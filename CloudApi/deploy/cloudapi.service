@@ -1,0 +1,27 @@
+[Unit]
+Description=CloudApi - lightweight ASP.NET Core API
+After=network.target
+
+[Service]
+Type=simple
+# 以专用非 root 用户运行，不要改成 root。
+User=cloudapi
+Group=cloudapi
+WorkingDirectory=/opt/cloudapi
+ExecStart=/opt/cloudapi/CloudApi
+Environment=ASPNETCORE_ENVIRONMENT=Production
+# 默认只监听本机，由本机上的 Nginx 或 Caddy 反向代理对外提供 HTTPS。
+# 初次公网连通性测试如需临时改为 0.0.0.0:8080，请只用于 HTTP 测试，
+# 不要在该模式下传输敏感数据，测试完成后改回 127.0.0.1:8080。
+Environment=ASPNETCORE_URLS=http://127.0.0.1:8080
+Restart=on-failure
+RestartSec=5
+# 初始内存限制，需在 512MB 服务器上实测后调整：
+# 若应用正常内存占用接近该值，systemd 可能触发 OOM 杀掉进程，
+# 此时应先看 journalctl 和内存占用，再决定放宽限制，不要盲目调大。
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

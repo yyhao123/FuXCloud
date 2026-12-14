@@ -1,0 +1,27 @@
+## .NET 构建产物
+bin/
+obj/
+out/
+
+## 发布产物（deploy/publish-linux.sh 的输出）
+artifacts/
+
+## IDE / 编辑器
+.vs/
+.vscode/
+*.user
+*.suo
+.idea/
+
+## 操作系统
+.DS_Store
+Thumbs.db
+
+## 日志
+*.log
+
+## 本地运行产生的版本库和安装包（不要提交，也不要打包进 zip）
+data/
+releases/
+backups/
+fixture-libraries/

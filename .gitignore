@@ -1,0 +1,27 @@
+# ===== .NET / CloudApi =====
+**/bin/
+**/obj/
+**/out/
+CloudApi/artifacts/
+.vs/
+.vscode/
+*.user
+*.suo
+.idea/
+
+# 后端本地运行产生的数据（数据库、安装包、备份、灯具库）
+# 这些只存在于服务器和本地运行目录，绝不提交到仓库
+CloudApi/data/
+CloudApi/releases/
+CloudApi/backups/
+CloudApi/fixture-libraries/
+
+# ===== Node / CloudWeb =====
+**/node_modules/
+CloudWeb/dist/
+.env.local
+
+# ===== 通用 =====
+.DS_Store
+Thumbs.db
+*.log
