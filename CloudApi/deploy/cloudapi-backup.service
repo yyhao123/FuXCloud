@@ -1,0 +1,8 @@
+[Unit]
+Description=CloudApi daily backup (SQLite snapshot + file dirs)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cloudapi/backup-cloudapi.sh /opt/cloudapi /opt/cloudapi-backups 14
+User=root

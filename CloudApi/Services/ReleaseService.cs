@@ -22,18 +22,23 @@ public interface IReleaseService
 {
     Task InitializeAsync();
     Task<ReleaseRecord> CreateAsync(
+        string product,
         string app,
         string version,
         string platform,
         string channel,
         string releaseNotes,
+        string changelog,
         bool isMandatory,
         bool isPublished,
         string originalFileName,
         Stream fileStream);
     Task<ReleaseDto?> GetLatestAsync(string app, string platform, string channel);
+    Task<ReleaseDto?> GetLatestByProductAsync(string product, string platform, string channel);
+    Task<IReadOnlyList<ReleaseDto>> ListPublishedAsync(string? product, string? app, string? platform, string channel);
+    Task<ReleaseDto?> UpdateAsync(long id, string? product, string? releaseNotes, string? changelog);
     Task<ReleaseRecord?> GetByIdAsync(long id);
-    Task<IReadOnlyList<ReleaseDto>> ListAsync(string? app, string? platform);
+    Task<IReadOnlyList<ReleaseDto>> ListAsync(string? app, string? platform, string? product = null);
     Task<ReleaseDto?> SetPublishedAsync(long id, bool isPublished);
     Task<bool> DeleteAsync(long id);
     string GetFilePath(ReleaseRecord record);
@@ -42,10 +47,16 @@ public interface IReleaseService
 
 public sealed class ReleaseService : IReleaseService
 {
-    // 第一阶段只支持 Windows x64。以后加平台时，在这里和前端下拉框里
-    // 各加一行，并把对应的安装包后缀加进 AllowedExtensions 即可。
-    public static readonly string[] AllowedPlatforms = ["windows-x64"];
-    public static readonly string[] AllowedExtensions = [".exe", ".msi", ".zip"];
+    // 平台：Spark 桌面端 windows-x64；时光 Android 用 android、Windows 用 windows-x64。
+    // 以后加平台时，在这里和前端下拉框里各加一行，并把后缀加进 AllowedExtensions。
+    public static readonly string[] AllowedPlatforms = ["windows-x64", "android"];
+    public static readonly string[] AllowedExtensions = [".exe", ".msi", ".zip", ".apk"];
+
+    // 产品维度白名单。存量记录全部回填 spark，时光版本上传时传 shiguang。
+    public static readonly string[] AllowedProducts = ["spark", "shiguang"];
+
+    public static bool IsProduct(string? value) =>
+        value is not null && AllowedProducts.Contains(value.Trim().ToLowerInvariant());
 
     private readonly string _databasePath;
     private readonly string _releasesDirectory;
@@ -79,17 +90,20 @@ public sealed class ReleaseService : IReleaseService
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS Releases (
                 Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                Product TEXT NOT NULL DEFAULT 'spark',
                 App TEXT NOT NULL,
                 Version TEXT NOT NULL,
                 Platform TEXT NOT NULL,
                 Channel TEXT NOT NULL,
                 ReleaseNotes TEXT NOT NULL DEFAULT '',
+                Changelog TEXT NOT NULL DEFAULT '',
                 IsMandatory INTEGER NOT NULL DEFAULT 0,
                 IsPublished INTEGER NOT NULL DEFAULT 0,
                 OriginalFileName TEXT NOT NULL,
                 StoredFileName TEXT NOT NULL,
                 FileSize INTEGER NOT NULL,
                 Sha256 TEXT NOT NULL,
+                Md5 TEXT NOT NULL DEFAULT '',
                 DownloadKind TEXT NOT NULL DEFAULT 'file',
                 StoreUrl TEXT,
                 CreatedAt TEXT NOT NULL,
@@ -99,27 +113,44 @@ public sealed class ReleaseService : IReleaseService
             """;
         await command.ExecuteNonQueryAsync();
 
-        // MD5 列迁移：老库没有 Md5 列时补上，再给已上传的文件回填 MD5，
-        // 否则老版本（如 AvaloniaApp 1.0.0.11）做 versionCheck 时没有 apkMd5。
-        await using var pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA table_info(Releases)";
-        var hasMd5 = false;
-        await using (var reader = await pragma.ExecuteReaderAsync())
+        // 幂等列迁移（本仓第一次真迁移，纪律见官网方案）：
+        // 先查列存在性再 ALTER，重复启动不报错；存量行 Product 回填 spark，
+        // Changelog 回填 ReleaseNotes，Md5 由下方逻辑回填文件哈希。
+        var existingColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using (var pragma = connection.CreateCommand())
         {
+            pragma.CommandText = "PRAGMA table_info(Releases)";
+            await using var reader = await pragma.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                if (reader.GetString(1) == "Md5")
-                {
-                    hasMd5 = true;
-                }
+                existingColumns.Add(reader.GetString(1));
             }
         }
 
-        if (!hasMd5)
+        foreach (var (column, definition) in new[]
         {
+            ("Product", "TEXT NOT NULL DEFAULT 'spark'"),
+            ("Changelog", "TEXT NOT NULL DEFAULT ''"),
+            ("Md5", "TEXT NOT NULL DEFAULT ''"),
+        })
+        {
+            if (existingColumns.Contains(column))
+            {
+                continue;
+            }
+
             await using var alter = connection.CreateCommand();
-            alter.CommandText = "ALTER TABLE Releases ADD COLUMN Md5 TEXT NOT NULL DEFAULT ''";
+            alter.CommandText = $"ALTER TABLE Releases ADD COLUMN {column} {definition}";
             await alter.ExecuteNonQueryAsync();
+            _logger.LogInformation("Releases 表已补列 {Column}（幂等迁移）", column);
+        }
+
+        await using (var backfill = connection.CreateCommand())
+        {
+            backfill.CommandText =
+                "UPDATE Releases SET Product = 'spark' WHERE Product IS NULL OR Product = '';" +
+                "UPDATE Releases SET Changelog = ReleaseNotes WHERE (Changelog IS NULL OR Changelog = '') AND ReleaseNotes <> '';";
+            await backfill.ExecuteNonQueryAsync();
         }
 
         // 回填：只处理 Md5 为空且文件还在的记录，文件已丢的留空，
@@ -146,20 +177,28 @@ public sealed class ReleaseService : IReleaseService
     }
 
     public async Task<ReleaseRecord> CreateAsync(
+        string product,
         string app,
         string version,
         string platform,
         string channel,
         string releaseNotes,
+        string changelog,
         bool isMandatory,
         bool isPublished,
         string originalFileName,
         Stream fileStream)
     {
+        product = string.IsNullOrWhiteSpace(product) ? "spark" : product.Trim().ToLowerInvariant();
         app = (app ?? "").Trim();
         version = (version ?? "").Trim();
         platform = (platform ?? "").Trim().ToLowerInvariant();
         channel = string.IsNullOrWhiteSpace(channel) ? "stable" : channel.Trim().ToLowerInvariant();
+
+        if (!AllowedProducts.Contains(product))
+        {
+            throw new InvalidReleaseException($"不支持的产品：{product}。只能是 {string.Join("、", AllowedProducts)}。");
+        }
 
         if (app.Length == 0 || app.Length > 50)
         {
@@ -173,7 +212,7 @@ public sealed class ReleaseService : IReleaseService
 
         if (!AllowedPlatforms.Contains(platform))
         {
-            throw new InvalidReleaseException($"不支持的平台：{platform}。第一阶段只支持 {string.Join("、", AllowedPlatforms)}。");
+            throw new InvalidReleaseException($"不支持的平台：{platform}。只支持 {string.Join("、", AllowedPlatforms)}。");
         }
 
         if (channel is not ("stable" or "beta"))
@@ -184,7 +223,7 @@ public sealed class ReleaseService : IReleaseService
         var extension = Path.GetExtension(originalFileName).ToLowerInvariant();
         if (!AllowedExtensions.Contains(extension))
         {
-            throw new InvalidReleaseException($"不支持的文件类型：{extension}。第一阶段只支持 {string.Join("、", AllowedExtensions)}。");
+            throw new InvalidReleaseException($"不支持的文件类型：{extension}。只支持 {string.Join("、", AllowedExtensions)}。");
         }
 
         // 先把文件流式写盘，同时不把整个文件读进内存。
@@ -215,11 +254,13 @@ public sealed class ReleaseService : IReleaseService
         var now = DateTimeOffset.UtcNow;
         var record = new ReleaseRecord
         {
+            Product = product,
             App = app,
             Version = version,
             Platform = platform,
             Channel = channel,
             ReleaseNotes = releaseNotes ?? "",
+            Changelog = string.IsNullOrWhiteSpace(changelog) ? (releaseNotes ?? "") : changelog,
             IsMandatory = isMandatory,
             IsPublished = isPublished,
             OriginalFileName = Path.GetFileName(originalFileName),
@@ -239,18 +280,20 @@ public sealed class ReleaseService : IReleaseService
             await using var command = connection.CreateCommand();
             command.CommandText = """
                 INSERT INTO Releases
-                    (App, Version, Platform, Channel, ReleaseNotes, IsMandatory, IsPublished,
+                    (Product, App, Version, Platform, Channel, ReleaseNotes, Changelog, IsMandatory, IsPublished,
                      OriginalFileName, StoredFileName, FileSize, Sha256, Md5, DownloadKind, StoreUrl, CreatedAt, PublishedAt)
                 VALUES
-                    ($app, $version, $platform, $channel, $notes, $mandatory, $published,
+                    ($product, $app, $version, $platform, $channel, $notes, $changelog, $mandatory, $published,
                      $original, $stored, $size, $sha256, $md5, $kind, NULL, $created, $publishedAt);
                 SELECT last_insert_rowid();
                 """;
+            command.Parameters.AddWithValue("$product", record.Product);
             command.Parameters.AddWithValue("$app", record.App);
             command.Parameters.AddWithValue("$version", record.Version);
             command.Parameters.AddWithValue("$platform", record.Platform);
             command.Parameters.AddWithValue("$channel", record.Channel);
             command.Parameters.AddWithValue("$notes", record.ReleaseNotes);
+            command.Parameters.AddWithValue("$changelog", record.Changelog);
             command.Parameters.AddWithValue("$mandatory", record.IsMandatory ? 1 : 0);
             command.Parameters.AddWithValue("$published", record.IsPublished ? 1 : 0);
             command.Parameters.AddWithValue("$original", record.OriginalFileName);
@@ -280,6 +323,91 @@ public sealed class ReleaseService : IReleaseService
             "SELECT * FROM Releases WHERE App = $app AND Platform = $platform AND Channel = $channel AND IsPublished = 1",
             ("$app", app), ("$platform", platform), ("$channel", channel));
 
+        return PickLatest(all);
+    }
+
+    public async Task<ReleaseDto?> GetLatestByProductAsync(string product, string platform, string channel)
+    {
+        var all = await QueryAsync(
+            "SELECT * FROM Releases WHERE Product = $product AND Platform = $platform AND Channel = $channel AND IsPublished = 1",
+            ("$product", product.Trim().ToLowerInvariant()), ("$platform", platform), ("$channel", channel));
+        return PickLatest(all);
+    }
+
+    // 公开列表：只返回已发布。官网下载页历史版本与更新日志页共用。
+    public async Task<IReadOnlyList<ReleaseDto>> ListPublishedAsync(
+        string? product, string? app, string? platform, string channel)
+    {
+        var sql = "SELECT * FROM Releases WHERE IsPublished = 1 AND Channel = $channel";
+        var parameters = new List<(string, object)> { ("$channel", channel) };
+        if (!string.IsNullOrWhiteSpace(product))
+        {
+            sql += " AND Product = $product";
+            parameters.Add(("$product", product.Trim().ToLowerInvariant()));
+        }
+
+        if (!string.IsNullOrWhiteSpace(app))
+        {
+            sql += " AND App = $app";
+            parameters.Add(("$app", app.Trim()));
+        }
+
+        if (!string.IsNullOrWhiteSpace(platform))
+        {
+            sql += " AND Platform = $platform";
+            parameters.Add(("$platform", platform.Trim().ToLowerInvariant()));
+        }
+
+        sql += " ORDER BY COALESCE(PublishedAt, CreatedAt) DESC, Id DESC";
+        var records = await QueryAsync(sql, parameters.ToArray());
+        return records.Select(ToDto).ToList();
+    }
+
+    // 管理端编辑文案/产品归属，不动文件。null 字段保持原值。
+    public async Task<ReleaseDto?> UpdateAsync(long id, string? product, string? releaseNotes, string? changelog)
+    {
+        var record = await GetByIdAsync(id);
+        if (record is null)
+        {
+            return null;
+        }
+
+        if (product is not null)
+        {
+            var normalized = product.Trim().ToLowerInvariant();
+            if (!AllowedProducts.Contains(normalized))
+            {
+                throw new InvalidReleaseException($"不支持的产品：{product}。只能是 {string.Join("、", AllowedProducts)}。");
+            }
+
+            record.Product = normalized;
+        }
+
+        if (releaseNotes is not null)
+        {
+            record.ReleaseNotes = releaseNotes;
+        }
+
+        if (changelog is not null)
+        {
+            record.Changelog = changelog;
+        }
+
+        await using var connection = new SqliteConnection($"Data Source={_databasePath}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            "UPDATE Releases SET Product = $product, ReleaseNotes = $notes, Changelog = $changelog WHERE Id = $id";
+        command.Parameters.AddWithValue("$product", record.Product);
+        command.Parameters.AddWithValue("$notes", record.ReleaseNotes);
+        command.Parameters.AddWithValue("$changelog", record.Changelog);
+        command.Parameters.AddWithValue("$id", id);
+        await command.ExecuteNonQueryAsync();
+        return ToDto(record);
+    }
+
+    private ReleaseDto? PickLatest(List<ReleaseRecord> all)
+    {
         ReleaseRecord? latest = null;
         NuGetVersion? latestVersion = null;
         foreach (var record in all)
@@ -305,10 +433,15 @@ public sealed class ReleaseService : IReleaseService
         return all.FirstOrDefault();
     }
 
-    public async Task<IReadOnlyList<ReleaseDto>> ListAsync(string? app, string? platform)
+    public async Task<IReadOnlyList<ReleaseDto>> ListAsync(string? app, string? platform, string? product = null)
     {
         var sql = "SELECT * FROM Releases WHERE 1 = 1";
         var parameters = new List<(string, object)>();
+        if (!string.IsNullOrWhiteSpace(product))
+        {
+            sql += " AND Product = $product";
+            parameters.Add(("$product", product.Trim().ToLowerInvariant()));
+        }
         if (!string.IsNullOrWhiteSpace(app))
         {
             sql += " AND App = $app";
@@ -378,11 +511,13 @@ public sealed class ReleaseService : IReleaseService
     public ReleaseDto ToDto(ReleaseRecord record) => new()
     {
         Id = record.Id,
+        Product = record.Product,
         App = record.App,
         Version = record.Version,
         Platform = record.Platform,
         Channel = record.Channel,
         ReleaseNotes = record.ReleaseNotes,
+        Changelog = record.Changelog,
         IsMandatory = record.IsMandatory,
         IsPublished = record.IsPublished,
         OriginalFileName = record.OriginalFileName,
@@ -414,11 +549,17 @@ public sealed class ReleaseService : IReleaseService
             results.Add(new ReleaseRecord
             {
                 Id = reader.GetInt64(reader.GetOrdinal("Id")),
+                Product = HasColumn(reader, "Product") && !reader.IsDBNull(reader.GetOrdinal("Product"))
+                    ? reader.GetString(reader.GetOrdinal("Product"))
+                    : "spark",
                 App = reader.GetString(reader.GetOrdinal("App")),
                 Version = reader.GetString(reader.GetOrdinal("Version")),
                 Platform = reader.GetString(reader.GetOrdinal("Platform")),
                 Channel = reader.GetString(reader.GetOrdinal("Channel")),
                 ReleaseNotes = reader.GetString(reader.GetOrdinal("ReleaseNotes")),
+                Changelog = HasColumn(reader, "Changelog") && !reader.IsDBNull(reader.GetOrdinal("Changelog"))
+                    ? reader.GetString(reader.GetOrdinal("Changelog"))
+                    : "",
                 IsMandatory = reader.GetInt64(reader.GetOrdinal("IsMandatory")) == 1,
                 IsPublished = reader.GetInt64(reader.GetOrdinal("IsPublished")) == 1,
                 OriginalFileName = reader.GetString(reader.GetOrdinal("OriginalFileName")),

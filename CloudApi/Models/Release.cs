@@ -5,11 +5,21 @@ namespace CloudApi.Models;
 public sealed class ReleaseRecord
 {
     public long Id { get; set; }
+
+    // 产品维度：spark（存量全部）/ shiguang（时光宣传网站下载与更新日志）。
+    // 注意 App 是更细的应用名（EffectConsole / UnityRenderer / Shiguang），
+    // Product 才是跨产品隔离的维度，两者不要混用。
+    public string Product { get; set; } = "spark";
     public string App { get; set; } = "";
     public string Version { get; set; } = "";
     public string Platform { get; set; } = "";
     public string Channel { get; set; } = "stable";
     public string ReleaseNotes { get; set; } = "";
+
+    // 面向用户的更新日志（官网 /changelog 展示）。与 ReleaseNotes 的区别：
+    // ReleaseNotes 是客户端更新弹窗文案，Changelog 是官网长文案；
+    // 上传时 Changelog 留空则自动用 ReleaseNotes 填充。
+    public string Changelog { get; set; } = "";
     public bool IsMandatory { get; set; }
     public bool IsPublished { get; set; }
     public string OriginalFileName { get; set; } = "";
@@ -33,11 +43,13 @@ public sealed class ReleaseRecord
 public sealed class ReleaseDto
 {
     public long Id { get; set; }
+    public string Product { get; set; } = "spark";
     public string App { get; set; } = "";
     public string Version { get; set; } = "";
     public string Platform { get; set; } = "";
     public string Channel { get; set; } = "stable";
     public string ReleaseNotes { get; set; } = "";
+    public string Changelog { get; set; } = "";
     public bool IsMandatory { get; set; }
     public bool IsPublished { get; set; }
     public string OriginalFileName { get; set; } = "";
@@ -67,4 +79,12 @@ public sealed class LoginResponse
 public sealed class PublishRequest
 {
     public bool IsPublished { get; set; }
+}
+
+// 管理端编辑已上传版本的文案（不重新上传文件）。字段为 null 表示不改。
+public sealed class UpdateReleaseRequest
+{
+    public string? Product { get; set; }
+    public string? ReleaseNotes { get; set; }
+    public string? Changelog { get; set; }
 }

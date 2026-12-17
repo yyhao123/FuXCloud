@@ -6,6 +6,12 @@
 
     <el-card>
       <el-form label-width="110px">
+        <el-form-item label="产品">
+          <el-select v-model="product" style="width: 100%;" @change="onProductChange">
+            <el-option label="Spark（舞台特效控制台等）" value="spark" />
+            <el-option label="时光 Shiguang（宣传网站下载）" value="shiguang" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="应用名">
           <el-input v-model="appName" placeholder="例如：AvaloniaApp，必须和客户端检查时用的一致" />
         </el-form-item>
@@ -15,6 +21,7 @@
         <el-form-item label="平台">
           <el-select v-model="platform" style="width: 100%;">
             <el-option label="windows-x64" value="windows-x64" />
+            <el-option label="android（时光 APK）" value="android" />
             <el-option label="windows-arm64（以后支持）" value="windows-arm64" disabled />
             <el-option label="macos-x64（以后支持）" value="macos-x64" disabled />
             <el-option label="macos-arm64（以后支持）" value="macos-arm64" disabled />
@@ -31,9 +38,12 @@
         <el-form-item label="更新说明">
           <el-input v-model="releaseNotes" type="textarea" :rows="3" placeholder="这次更新了什么，客户端弹窗里会显示" />
         </el-form-item>
+        <el-form-item label="更新日志">
+          <el-input v-model="changelog" type="textarea" :rows="4" placeholder="官网更新日志页展示的面向用户说明；留空则用上面的更新说明" />
+        </el-form-item>
         <el-form-item label="安装包">
-          <input type="file" accept=".exe,.msi,.zip" @change="onFileChange" />
-          <div style="color: #909399;">第一阶段只支持 .exe、.msi、.zip，单个文件上限 500 MB。</div>
+          <input type="file" accept=".exe,.msi,.zip,.apk" @change="onFileChange" />
+          <div style="color: #909399;">支持 .exe、.msi、.zip、.apk，单个文件上限 500 MB。</div>
         </el-form-item>
         <el-form-item>
           <el-checkbox v-model="isMandatory">强制更新（手动流程里只是弹窗更醒目，不会强制拦截使用）</el-checkbox>
@@ -60,11 +70,13 @@ import { ElMessage } from 'element-plus'
 import { clearAdminToken, formatFileSize, releasesApi } from '../../api/releases'
 
 const router = useRouter()
+const product = ref('spark')
 const appName = ref('AvaloniaApp')
 const version = ref('')
 const platform = ref('windows-x64')
 const channel = ref('stable')
 const releaseNotes = ref('')
+const changelog = ref('')
 const isMandatory = ref(false)
 const isPublished = ref(true)
 const selectedFile = ref<File | null>(null)
@@ -75,6 +87,17 @@ const error = ref('')
 function goLogin() {
   clearAdminToken()
   void router.push('/admin/login')
+}
+
+// 切产品时给常用默认值，仍可手改：时光默认应用名 Shiguang + Android。
+function onProductChange(value: string) {
+  if (value === 'shiguang') {
+    appName.value = 'Shiguang'
+    platform.value = 'android'
+  } else {
+    appName.value = 'AvaloniaApp'
+    platform.value = 'windows-x64'
+  }
 }
 
 function goList() {
@@ -100,11 +123,13 @@ async function upload() {
   error.value = ''
   try {
     const form = new FormData()
+    form.append('product', product.value)
     form.append('app', appName.value.trim())
     form.append('version', version.value.trim())
     form.append('platform', platform.value)
     form.append('channel', channel.value)
     form.append('releaseNotes', releaseNotes.value)
+    form.append('changelog', changelog.value)
     form.append('isMandatory', String(isMandatory.value))
     form.append('isPublished', String(isPublished.value))
     form.append('file', selectedFile.value)
