@@ -1,0 +1,7 @@
+# Cloudflare Pages 项目配置（时光公开站）。
+# 部署：cd ShiguangWeb && npm run build && npx wrangler pages deploy dist --project-name shiguang
+# 首次需在 Cloudflare 控制台建 Pages 项目 shiguang 并绑定域名 shiguang.20250128.top，
+# 或用 wrangler pages project create shiguang 后在控制台加自定义域名。
+name = "shiguang"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-14"

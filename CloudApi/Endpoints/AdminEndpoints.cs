@@ -35,9 +35,9 @@ public static class AdminEndpoints
             });
         });
 
-        admin.MapGet("/releases", async (string? app, string? platform, IReleaseService releases) =>
+        admin.MapGet("/releases", async (string? app, string? platform, string? product, IReleaseService releases) =>
         {
-            var list = await releases.ListAsync(app, platform);
+            var list = await releases.ListAsync(app, platform, product);
             return Results.Ok(list);
         }).RequireAuthorization("AdminOnly");
 
@@ -64,6 +64,8 @@ public static class AdminEndpoints
             var platform = form["platform"].ToString();
             var channel = form["channel"].ToString();
             var notes = form["releaseNotes"].ToString();
+            var product = form["product"].ToString();
+            var changelog = form["changelog"].ToString();
             var isMandatory = bool.TryParse(form["isMandatory"].ToString(), out var mandatory) && mandatory;
             var isPublished = !bool.TryParse(form["isPublished"].ToString(), out var published) || published;
 
@@ -71,7 +73,7 @@ public static class AdminEndpoints
             {
                 await using var stream = file.OpenReadStream();
                 var record = await releases.CreateAsync(
-                    appName, version, platform, channel, notes,
+                    product, appName, version, platform, channel, notes, changelog,
                     isMandatory, isPublished, file.FileName, stream);
                 return Results.Created($"/api/releases/{record.Id}/download", releases.ToDto(record));
             }
@@ -89,6 +91,20 @@ public static class AdminEndpoints
         {
             var updated = await releases.SetPublishedAsync(id, request.IsPublished);
             return updated is null ? Results.NotFound(new { error = "版本不存在。" }) : Results.Ok(updated);
+        }).RequireAuthorization("AdminOnly");
+
+        // 编辑已上传版本的文案（官网更新日志 / 客户端弹窗文案 / 产品归属），不重新上传文件。
+        admin.MapPatch("/releases/{id:long}", async (long id, UpdateReleaseRequest request, IReleaseService releases) =>
+        {
+            try
+            {
+                var updated = await releases.UpdateAsync(id, request.Product, request.ReleaseNotes, request.Changelog);
+                return updated is null ? Results.NotFound(new { error = "版本不存在。" }) : Results.Ok(updated);
+            }
+            catch (InvalidReleaseException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
         }).RequireAuthorization("AdminOnly");
 
         admin.MapDelete("/releases/{id:long}", async (long id, IReleaseService releases) =>

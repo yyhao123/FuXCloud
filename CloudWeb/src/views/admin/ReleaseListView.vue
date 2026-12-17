@@ -7,9 +7,22 @@
     <div class="toolbar">
       <el-button type="primary" @click="goUpload">上传新版本</el-button>
       <el-button :loading="loading" @click="loadList">刷新列表</el-button>
+      <el-select v-model="productFilter" style="width: 200px; margin-left: 12px;" @change="loadList">
+        <el-option label="全部产品" value="" />
+        <el-option label="Spark" value="spark" />
+        <el-option label="时光 Shiguang" value="shiguang" />
+      </el-select>
     </div>
 
     <el-table :data="list" border stripe style="width: 100%;">
+      <el-table-column label="产品" width="100">
+        <template #default="scope">
+          <el-tag :type="scope.row.product === 'shiguang' ? 'warning' : 'info'">
+            {{ scope.row.product === 'shiguang' ? '时光' : 'Spark' }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="app" label="应用" width="140" />
       <el-table-column prop="version" label="版本" width="110" />
       <el-table-column prop="platform" label="平台" width="130" />
       <el-table-column prop="channel" label="渠道" width="90" />
@@ -25,12 +38,13 @@
           <el-tag v-if="scope.row.isMandatory" type="warning" style="margin-left: 4px;">强制</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="300">
+      <el-table-column label="操作" width="380">
         <template #default="scope">
           <el-button size="small" @click="togglePublished(scope.row)">
             {{ scope.row.isPublished ? '下线' : '发布' }}
           </el-button>
           <el-button size="small" @click="copyLink(scope.row)">复制下载链接</el-button>
+          <el-button size="small" @click="editChangelog(scope.row)">编辑日志</el-button>
           <el-button size="small" type="danger" @click="remove(scope.row)">删除</el-button>
         </template>
       </el-table-column>
@@ -48,6 +62,7 @@ const router = useRouter()
 const loading = ref(false)
 const error = ref('')
 const list = ref<ReleaseDto[]>([])
+const productFilter = ref('')
 
 function goLogin() {
   clearAdminToken()
@@ -62,7 +77,7 @@ async function loadList() {
   loading.value = true
   error.value = ''
   try {
-    list.value = await releasesApi.adminList()
+    list.value = await releasesApi.adminList(undefined, undefined, productFilter.value || undefined)
   } catch (e) {
     const message = e instanceof Error ? e.message : '加载失败。'
     if (message.includes('401')) {
@@ -91,6 +106,32 @@ async function copyLink(release: ReleaseDto) {
     ElMessage.success('下载链接已复制。')
   } catch {
     ElMessage.info(`下载链接：${url}`)
+  }
+}
+
+async function editChangelog(release: ReleaseDto) {
+  let value: string
+  try {
+    const result = await ElMessageBox.prompt(
+      '官网更新日志页展示的面向用户说明（时光版本必填，Spark 可留空）。',
+      `编辑更新日志：${release.app} ${release.version}`,
+      {
+        confirmButtonText: '保存',
+        cancelButtonText: '取消',
+        inputType: 'textarea',
+        inputValue: release.changelog ?? '',
+      },
+    )
+    value = result.value
+  } catch {
+    return
+  }
+  try {
+    await releasesApi.adminUpdate(release.id, { changelog: value })
+    ElMessage.success('更新日志已保存。')
+    await loadList()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '保存失败。'
   }
 }
 

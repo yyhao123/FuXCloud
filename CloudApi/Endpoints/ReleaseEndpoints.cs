@@ -9,6 +9,8 @@ public static class ReleaseEndpoints
     public static void MapReleaseEndpoints(this WebApplication app)
     {
         // 客户端检查更新：必须带 app 和 platform，channel 默认 stable。
+        // app 传产品名（spark / shiguang）时按产品维度查（官网与时光 App 用）；
+        // 传具体应用名（EffectConsole 等）时按旧语义查，Spark 现有客户端不受影响。
         // 只返回已发布的版本里 SemVer 最大的那一个。
         app.MapGet("/api/releases/latest", async (
             string? app,
@@ -27,11 +29,31 @@ public static class ReleaseEndpoints
                 return Results.BadRequest(new { error = $"不支持的平台：{platform}。第一阶段只支持 {string.Join("、", ReleaseService.AllowedPlatforms)}。" });
             }
 
-            var latest = await releases.GetLatestAsync(
-                app.Trim(),
-                platform,
-                string.IsNullOrWhiteSpace(channel) ? "stable" : channel.Trim().ToLowerInvariant());
+            var channelName = string.IsNullOrWhiteSpace(channel) ? "stable" : channel.Trim().ToLowerInvariant();
+            var latest = ReleaseService.IsProduct(app)
+                ? await releases.GetLatestByProductAsync(app.Trim(), platform, channelName)
+                : await releases.GetLatestAsync(app.Trim(), platform, channelName);
             return latest is null ? Results.NotFound(new { error = "暂无已发布的版本。" }) : Results.Ok(latest);
+        });
+
+        // 公开版本列表（已发布）：官网下载页历史版本 + 更新日志页共用。
+        // app 传产品名按产品过滤，传应用名按旧语义过滤；platform 可选。
+        app.MapGet("/api/releases", async (
+            string? app,
+            string? platform,
+            string? channel,
+            IReleaseService releases) =>
+        {
+            if (string.IsNullOrWhiteSpace(app))
+            {
+                return Results.BadRequest(new { error = "app 不能为空，例如：?app=shiguang" });
+            }
+
+            var channelName = string.IsNullOrWhiteSpace(channel) ? "stable" : channel.Trim().ToLowerInvariant();
+            var list = ReleaseService.IsProduct(app)
+                ? await releases.ListPublishedAsync(app.Trim(), null, platform, channelName)
+                : await releases.ListPublishedAsync(null, app.Trim(), platform, channelName);
+            return Results.Ok(list);
         });
 
         // 下载安装包：只允许已发布的版本，未发布、不存在都返回 404，

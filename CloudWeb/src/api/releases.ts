@@ -3,11 +3,13 @@ import { apiBaseUrl } from './client'
 // 和后端 ReleaseDto 的 JSON 字段保持一致（camelCase）。
 export interface ReleaseDto {
   id: number
+  product: string
   app: string
   version: string
   platform: string
   channel: string
   releaseNotes: string
+  changelog: string
   isMandatory: boolean
   isPublished: boolean
   originalFileName: string
@@ -90,8 +92,11 @@ export const releasesApi = {
     setAdminToken(body.token)
   },
 
-  adminList: (app?: string, platform?: string) => {
+  adminList: (app?: string, platform?: string, product?: string) => {
     const query = new URLSearchParams()
+    if (product) {
+      query.set('product', product)
+    }
     if (app) {
       query.set('app', app)
     }
@@ -142,6 +147,14 @@ export const releasesApi = {
       method: 'POST',
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ isPublished }),
+    }),
+
+  // 管理：编辑已上传版本的文案（官网更新日志 / 弹窗文案 / 产品归属）。
+  adminUpdate: (id: number, body: { product?: string; releaseNotes?: string; changelog?: string }) =>
+    fetchJson<ReleaseDto>(`/api/admin/releases/${id}`, {
+      method: 'PATCH',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
     }),
 
   adminDelete: (id: number) =>
